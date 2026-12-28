@@ -1,0 +1,12 @@
+{
+  "env": "prod",
+  "github_repo": "AdaSpopz/Lionia-desktop",
+  "prod": {
+    "supabase_url": "https://SEU_PROJETO_PROD.supabase.co",
+    "supabase_anon_key": "SUA_ANON_KEY_PROD"
+  },
+  "homolog": {
+    "supabase_url": "https://SEU_PROJETO_HOMOLOG.supabase.co",
+    "supabase_anon_key": "SUA_ANON_KEY_HOMOLOG"
+  }
+}

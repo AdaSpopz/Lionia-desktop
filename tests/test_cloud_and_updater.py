@@ -1,0 +1,115 @@
+"""Tests for environment config (prod/homolog), online updater security, and E2E cloud sync."""
+
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+
+import pytest
+from cryptography.exceptions import InvalidTag
+
+from lionia.config import load_app_config
+from lionia.database import Database
+from lionia.security import DataCipher
+from lionia.sync import CloudSession, SupabaseSyncClient, derive_e2e_key
+from lionia.updater import (
+    UpdateInfo,
+    download_and_verify_update,
+    fetch_update_manifest,
+    is_newer_version,
+    parse_version,
+)
+
+
+def test_environment_isolation_prod_vs_homolog(tmp_path: Path) -> None:
+    cfg_dir = tmp_path / "config"
+    cfg_dir.mkdir()
+    (cfg_dir / "lionia_env.json").write_text(
+        json.dumps(
+            {
+                "github_repo": "user/lionia",
+                "prod": {
+                    "supabase_url": "https://prod.supabase.co",
+                    "supabase_anon_key": "anon-prod",
+                },
+                "homolog": {
+                    "supabase_url": "https://homolog.supabase.co",
+                    "supabase_anon_key": "anon-homolog",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    prod_cfg = load_app_config(env_override="prod", root_dir=tmp_path)
+    homolog_cfg = load_app_config(env_override="homolog", root_dir=tmp_path)
+
+    assert prod_cfg.is_homolog is False
+    assert prod_cfg.data_dir == tmp_path / "data"
+    assert prod_cfg.single_instance_name == "LioniaDesktopSingleInstance"
+    assert prod_cfg.supabase_url == "https://prod.supabase.co"
+    assert prod_cfg.update_manifest_url.endswith("/updates/prod/version.json")
+
+    assert homolog_cfg.is_homolog is True
+    assert homolog_cfg.data_dir == tmp_path / "data_homolog"
+    assert homolog_cfg.single_instance_name == "LioniaDesktopSingleInstance_homolog"
+    assert homolog_cfg.supabase_url == "https://homolog.supabase.co"
+    assert homolog_cfg.update_manifest_url.endswith("/updates/homolog/version.json")
+
+
+def test_version_comparison_and_https_enforcement(tmp_path: Path) -> None:
+    assert parse_version("v1.2.10") == (1, 2, 10)
+    assert is_newer_version("1.0.1", "1.0.0") is True
+    assert is_newer_version("1.0.0", "1.0.0") is False
+    assert is_newer_version("0.9.9", "1.0.0") is False
+
+    with pytest.raises(ValueError):
+        fetch_update_manifest("http://insecure.example.com/version.json", "1.0.0")
+
+    bad_info = UpdateInfo(
+        version="1.0.1",
+        download_url="http://insecure.example.com/Lionia.exe",
+        sha256="a" * 64,
+    )
+    with pytest.raises(ValueError):
+        download_and_verify_update(bad_info, tmp_path / "Lionia.exe")
+
+
+def test_e2e_sync_payload_encryption_and_aad_binding(tmp_path: Path) -> None:
+    salt_b64 = base64.urlsafe_b64encode(os.urandom(16)).decode("ascii")
+    key = derive_e2e_key("MySyncPass123", salt_b64, iterations=100_000)
+    cipher = DataCipher(key)
+
+    db = Database(tmp_path / "local.db")
+    u = db.register_user("gustavo", "pass1234")
+    db.create_task(u.id, "Tarefa secreta", "daily", 20)
+
+    captured: list[dict] = []
+
+    class _MockSyncClient(SupabaseSyncClient):
+        def _request_json(self, method, path, body=None, access_token=None, extra_headers=None):
+            if isinstance(body, list):
+                captured.extend(body)
+            return {}
+
+    client = _MockSyncClient("https://homolog.supabase.co", "anon-key")
+    session = CloudSession(
+        user_uuid="11111111-2222-3333-4444-555555555555",
+        email="g@example.com",
+        access_token="jwt-token",
+    )
+    count = client.push_local_data(db, u.id, session, cipher)
+    assert count >= 2  # settings + task
+
+    task_rec = next(r for r in captured if r["entity_type"] == "task")
+    assert task_rec["payload_enc"].startswith("enc2$")
+    assert "Tarefa secreta" not in task_rec["payload_enc"]
+
+    # Decrypting with matching AAD succeeds; wrong user/entity fails
+    ctx = f"{session.user_uuid}:task:{task_rec['entity_id']}"
+    decrypted = json.loads(cipher.decrypt(task_rec["payload_enc"], context=ctx))
+    assert decrypted["title"] == "Tarefa secreta"
+
+    with pytest.raises(InvalidTag):
+        cipher.decrypt(task_rec["payload_enc"], context="other-user:task:1")

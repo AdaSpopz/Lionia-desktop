@@ -1,0 +1,63 @@
+-- Lionia Online Sync Schema for Supabase (PostgreSQL)
+-- Run this in BOTH your `homolog` and `prod` Supabase SQL Editors.
+
+-- 1. Per-user E2E key derivation metadata (stores random salt, never the key or password)
+CREATE TABLE IF NOT EXISTS public.lionia_key_meta (
+    user_id UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
+    kdf_salt TEXT NOT NULL,
+    kdf_iterations INTEGER NOT NULL DEFAULT 600000,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+ALTER TABLE public.lionia_key_meta ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Users can manage own key meta" ON public.lionia_key_meta;
+CREATE POLICY "Users can manage own key meta"
+    ON public.lionia_key_meta
+    FOR ALL
+    USING (auth.uid() = user_id)
+    WITH CHECK (auth.uid() = user_id);
+
+-- 2. End-to-End Encrypted Delta Sync Table (compatible with Desktop & Mobile)
+CREATE TABLE IF NOT EXISTS public.lionia_sync_records (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+    entity_type TEXT NOT NULL CHECK (
+        entity_type IN ('task', 'subtask', 'store_item', 'focus_session', 'settings', 'completion', 'expiration', 'purchase')
+    ),
+    entity_id TEXT NOT NULL,
+    payload_enc TEXT NOT NULL,
+    deleted BOOLEAN NOT NULL DEFAULT FALSE,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (user_id, entity_type, entity_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_lionia_sync_user_updated
+    ON public.lionia_sync_records (user_id, updated_at DESC);
+
+ALTER TABLE public.lionia_sync_records ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Users can read own sync records" ON public.lionia_sync_records;
+CREATE POLICY "Users can read own sync records"
+    ON public.lionia_sync_records
+    FOR SELECT
+    USING (auth.uid() = user_id);
+
+DROP POLICY IF EXISTS "Users can insert own sync records" ON public.lionia_sync_records;
+CREATE POLICY "Users can insert own sync records"
+    ON public.lionia_sync_records
+    FOR INSERT
+    WITH CHECK (auth.uid() = user_id);
+
+DROP POLICY IF EXISTS "Users can update own sync records" ON public.lionia_sync_records;
+CREATE POLICY "Users can update own sync records"
+    ON public.lionia_sync_records
+    FOR UPDATE
+    USING (auth.uid() = user_id)
+    WITH CHECK (auth.uid() = user_id);
+
+DROP POLICY IF EXISTS "Users can delete own sync records" ON public.lionia_sync_records;
+CREATE POLICY "Users can delete own sync records"
+    ON public.lionia_sync_records
+    FOR DELETE
+    USING (auth.uid() = user_id);

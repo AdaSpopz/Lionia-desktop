@@ -1,0 +1,20 @@
+# Python & Virtualenv
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Local databases, keys & secrets (NEVER commit)
+data/
+data_homolog/
+*.db
+*.lionia.key
+*.lionia-backup
+.env
+config/lionia_env.json
+
+# Build artifacts
+build/
+dist/
+launcher/bin/
+launcher/obj/
