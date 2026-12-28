@@ -177,3 +177,84 @@ def test_username_to_cloud_email_determinism_and_normalization() -> None:
 
     with pytest.raises(ValueError):
         username_to_cloud_email("   ")
+
+
+def test_full_8_entity_sync_preserves_completed_expired_focus_and_purchases(
+    tmp_path: Path,
+) -> None:
+    salt_b64 = base64.urlsafe_b64encode(os.urandom(16)).decode("ascii")
+    key = derive_e2e_key("SyncAll8Pass!", salt_b64, iterations=100_000)
+    cipher = DataCipher(key)
+
+    db1 = Database(tmp_path / "db1.db")
+    u1 = db1.register_user("bob", "pass1234")
+    t_done = db1.create_task(u1.id, "Ler livro", "daily", 25)
+    t_exp = db1.create_task(
+        u1.id,
+        "Enviar relatório",
+        "daily",
+        30,
+        deadline_at="2020-01-01T10:00",
+        expire_penalty_enabled=True,
+        expire_penalty_points=5,
+    )
+    t_active = db1.create_task(u1.id, "Meditar", "daily", 15)
+
+    db1.set_task_completed(u1.id, t_done.id, True)
+    db1.apply_expired_penalties(u1.id)
+    db1.record_focus_session(u1.id, 25, task_id=t_active.id, bonus_points=10)
+    item = db1.create_store_item(u1.id, "Café", 10)
+    db1.purchase_store_item(u1.id, item.id)
+
+    remote_rows: list[dict] = []
+
+    class _MemSyncClient(SupabaseSyncClient):
+        def _request_json(self, method, path, body=None, access_token=None, extra_headers=None):
+            if method == "POST" and isinstance(body, list):
+                remote_rows.clear()
+                remote_rows.extend(body)
+                return {}
+            if method == "GET":
+                return list(remote_rows)
+            return {}
+
+    client = _MemSyncClient("https://prod.supabase.co", "anon-key")
+    session = CloudSession("11111111-2222-3333-4444-555555555555", "bob@lionia.app", "jwt")
+    pushed = client.push_local_data(db1, u1.id, session, cipher)
+    # settings(1) + tasks(3) + store_item(1) + completion(1) + expiration(1) + focus(1) + purchase(1) = 9
+    assert pushed == 9
+    entity_types = {r["entity_type"] for r in remote_rows}
+    assert entity_types == {
+        "settings",
+        "task",
+        "store_item",
+        "completion",
+        "expiration",
+        "focus_session",
+        "purchase",
+    }
+
+    db2 = Database(tmp_path / "db2.db")
+    u2 = db2.register_user("bob", "pass1234")
+    pulled = client.pull_remote_data(db2, u2.id, session, cipher)
+    assert pulled == 9
+
+    tasks_db2 = {t.title: t for t in db2.list_tasks(u2.id)}
+    assert tasks_db2["Ler livro"].completed_current_period is True
+    assert tasks_db2["Ler livro"].expired_current_period is False
+    assert tasks_db2["Enviar relatório"].expired_current_period is True
+    assert tasks_db2["Enviar relatório"].completed_current_period is False
+    assert tasks_db2["Meditar"].completed_current_period is False
+    assert tasks_db2["Meditar"].expired_current_period is False
+
+    assert len(db2.list_completed_tasks(u2.id)) == 1
+    assert len(db2.list_expired_tasks(u2.id)) == 1
+    assert len(db2.list_focus_sessions(u2.id)) == 1
+    assert len(db2.list_purchases(u2.id)) == 1
+
+    # Second pull is idempotent
+    client.pull_remote_data(db2, u2.id, session, cipher)
+    assert len(db2.list_completed_tasks(u2.id)) == 1
+    assert len(db2.list_expired_tasks(u2.id)) == 1
+    assert len(db2.list_focus_sessions(u2.id)) == 1
+    assert len(db2.list_purchases(u2.id)) == 1

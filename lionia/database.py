@@ -1773,6 +1773,135 @@ class Database:
             "store_items": imported_items,
         }
 
+    def import_sync_completion(
+        self,
+        user_id: int,
+        task_id: int,
+        task_title: str,
+        task_icon: str,
+        task_priority: str,
+        task_frequency: str,
+        is_recurring: bool,
+        period_key: str,
+        points_awarded: int,
+        penalty_applied: int,
+        completed_at: str,
+    ) -> bool:
+        """Insert a synced task completion record, ignoring duplicates on (task_id, period_key)."""
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT OR IGNORE INTO task_completions (
+                    task_id, user_id, task_title_enc, task_icon, task_priority,
+                    task_frequency, task_is_recurring, period_key,
+                    points_awarded, penalty_applied, completed_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    task_id,
+                    user_id,
+                    self.cipher.encrypt(task_title) if task_title else "",
+                    task_icon or "📝",
+                    task_priority or "medium",
+                    task_frequency or "daily",
+                    1 if is_recurring else 0,
+                    period_key,
+                    int(points_awarded),
+                    int(penalty_applied),
+                    completed_at,
+                ),
+            )
+            return cur.rowcount > 0
+
+    def import_sync_expiration(
+        self,
+        user_id: int,
+        task_id: int,
+        task_title: str,
+        task_icon: str,
+        task_priority: str,
+        task_frequency: str,
+        deadline_at: str,
+        period_key: str,
+        points_deducted: int,
+        applied_at: str,
+    ) -> bool:
+        """Insert a synced task expiration record, ignoring duplicates on (task_id, period_key)."""
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT OR IGNORE INTO task_expirations (
+                    task_id, user_id, task_title_enc, task_icon, task_priority,
+                    task_frequency, deadline_at, period_key, points_deducted, applied_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    task_id,
+                    user_id,
+                    self.cipher.encrypt(task_title) if task_title else "",
+                    task_icon or "📝",
+                    task_priority or "medium",
+                    task_frequency or "daily",
+                    deadline_at or "",
+                    period_key,
+                    int(points_deducted),
+                    applied_at,
+                ),
+            )
+            return cur.rowcount > 0
+
+    def import_sync_focus_session(
+        self,
+        user_id: int,
+        task_id: Optional[int],
+        task_title: str,
+        duration_minutes: int,
+        points_awarded: int,
+        completed_at: str,
+    ) -> None:
+        """Insert a synced Pomodoro focus session record."""
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO focus_sessions (
+                    user_id, task_id, task_title_enc, duration_minutes, points_awarded, completed_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    user_id,
+                    task_id,
+                    self.cipher.encrypt(task_title) if task_title else "",
+                    max(1, int(duration_minutes)),
+                    max(0, int(points_awarded)),
+                    completed_at,
+                ),
+            )
+
+    def import_sync_purchase(
+        self,
+        user_id: int,
+        item_id: Optional[int],
+        item_name: str,
+        cost_points: int,
+        purchased_at: str,
+    ) -> None:
+        """Insert a synced store purchase record."""
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO store_purchases (
+                    user_id, item_id, item_name_enc, cost_points, purchased_at
+                ) VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    user_id,
+                    item_id,
+                    self.cipher.encrypt(item_name),
+                    int(cost_points),
+                    purchased_at,
+                ),
+            )
+
     # ------------------------------------------------------------------
     # Focus (Pomodoro) & Dashboard Stats
     # ------------------------------------------------------------------

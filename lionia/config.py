@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.1.1"
 VALID_ENVS = ("prod", "homolog")
 
 

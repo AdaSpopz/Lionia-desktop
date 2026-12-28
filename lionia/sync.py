@@ -270,6 +270,8 @@ class SupabaseSyncClient:
                         "expire_penalty_points": t.expire_penalty_points,
                         "deadline_at": t.deadline_at,
                         "is_recurring": t.is_recurring,
+                        "late_penalty_pending": t.late_penalty_pending,
+                        "created_at": t.created_at,
                         "category": t.category,
                         "weekdays": t.weekdays,
                         "streak_count": t.streak_count,
@@ -310,6 +312,74 @@ class SupabaseSyncClient:
                 )
             )
 
+        for c in db.list_completed_tasks(local_user_id, limit=5000):
+            records.append(
+                _pack(
+                    "completion",
+                    str(c.id),
+                    {
+                        "task_id": str(c.task_id),
+                        "task_title": c.task_title,
+                        "task_icon": c.task_icon,
+                        "task_priority": c.task_priority,
+                        "task_frequency": c.task_frequency,
+                        "is_recurring": c.is_recurring,
+                        "period_key": c.period_key,
+                        "points_awarded": c.points_awarded,
+                        "penalty_applied": c.penalty_applied,
+                        "completed_at": c.completed_at,
+                    },
+                )
+            )
+
+        for e in db.list_expired_tasks(local_user_id, limit=5000):
+            records.append(
+                _pack(
+                    "expiration",
+                    str(e.id),
+                    {
+                        "task_id": str(e.task_id),
+                        "task_title": e.task_title,
+                        "task_icon": e.task_icon,
+                        "task_priority": e.task_priority,
+                        "task_frequency": e.task_frequency,
+                        "deadline_at": e.deadline_at,
+                        "period_key": e.period_key,
+                        "points_deducted": e.points_deducted,
+                        "applied_at": e.applied_at,
+                    },
+                )
+            )
+
+        for f in db.list_focus_sessions(local_user_id, limit=5000):
+            records.append(
+                _pack(
+                    "focus_session",
+                    str(f.id),
+                    {
+                        "task_id": str(f.task_id) if f.task_id is not None else "",
+                        "task_title": f.task_title,
+                        "duration_minutes": f.duration_minutes,
+                        "points_awarded": f.points_awarded,
+                        "completed_at": f.completed_at,
+                    },
+                )
+            )
+
+        for p in db.list_purchases(local_user_id, limit=5000):
+            records.append(
+                _pack(
+                    "purchase",
+                    str(p.id),
+                    {
+                        "item_id": str(p.item_id) if p.item_id is not None else "",
+                        "item_name": p.item_name,
+                        "cost_points": p.cost_points,
+                        "purchased_at": p.purchased_at,
+                    },
+                )
+            )
+
         if records:
             self._request_json(
                 "POST",
@@ -343,6 +413,7 @@ class SupabaseSyncClient:
         existing_tasks = {t.title.strip().lower(): t for t in db.list_tasks(local_user_id)}
         existing_items = {i.name.strip().lower(): i for i in db.list_store_items(local_user_id)}
         task_id_map: dict[str, int] = {}
+        item_id_map: dict[str, int] = {}
         merged = 0
 
         decrypted_by_type: dict[str, list[tuple[str, dict]]] = {
@@ -350,6 +421,10 @@ class SupabaseSyncClient:
             "task": [],
             "subtask": [],
             "store_item": [],
+            "completion": [],
+            "expiration": [],
+            "focus_session": [],
+            "purchase": [],
         }
         for row in rows:
             e_type = str(row.get("entity_type", ""))
@@ -430,9 +505,13 @@ class SupabaseSyncClient:
             existing_subs.add((local_tid, title.lower()))
             merged += 1
 
-        for _, i_obj in decrypted_by_type["store_item"]:
+        for e_id, i_obj in decrypted_by_type["store_item"]:
             name = str(i_obj.get("name", "")).strip()
-            if not name or name.lower() in existing_items:
+            if not name:
+                continue
+            key = name.lower()
+            if key in existing_items:
+                item_id_map[e_id] = existing_items[key].id
                 continue
             created_item = db.create_store_item(
                 user_id=local_user_id,
@@ -444,7 +523,114 @@ class SupabaseSyncClient:
                 reset_interval_value=int(i_obj.get("reset_interval_value", 0)),
                 reset_interval_unit=i_obj.get("reset_interval_unit", "days"),
             )
-            existing_items[name.lower()] = created_item
+            item_id_map[e_id] = created_item.id
+            existing_items[key] = created_item
+            merged += 1
+
+        for _, c_obj in decrypted_by_type["completion"]:
+            remote_tid = str(c_obj.get("task_id", ""))
+            task_title = str(c_obj.get("task_title", "")).strip()
+            local_tid = task_id_map.get(remote_tid)
+            if local_tid is None and task_title:
+                matched = existing_tasks.get(task_title.lower())
+                if matched is not None:
+                    local_tid = matched.id
+            period_key = str(c_obj.get("period_key", "")).strip()
+            if local_tid is None or not period_key:
+                continue
+            inserted = db.import_sync_completion(
+                user_id=local_user_id,
+                task_id=local_tid,
+                task_title=task_title,
+                task_icon=str(c_obj.get("task_icon", "📝")),
+                task_priority=str(c_obj.get("task_priority", "medium")),
+                task_frequency=str(c_obj.get("task_frequency", "daily")),
+                is_recurring=bool(c_obj.get("is_recurring", False)),
+                period_key=period_key,
+                points_awarded=int(c_obj.get("points_awarded", 0)),
+                penalty_applied=int(c_obj.get("penalty_applied", 0)),
+                completed_at=str(c_obj.get("completed_at", "")),
+            )
+            if inserted:
+                merged += 1
+
+        for _, e_obj in decrypted_by_type["expiration"]:
+            remote_tid = str(e_obj.get("task_id", ""))
+            task_title = str(e_obj.get("task_title", "")).strip()
+            local_tid = task_id_map.get(remote_tid)
+            if local_tid is None and task_title:
+                matched = existing_tasks.get(task_title.lower())
+                if matched is not None:
+                    local_tid = matched.id
+            period_key = str(e_obj.get("period_key", "")).strip()
+            if local_tid is None or not period_key:
+                continue
+            inserted = db.import_sync_expiration(
+                user_id=local_user_id,
+                task_id=local_tid,
+                task_title=task_title,
+                task_icon=str(e_obj.get("task_icon", "📝")),
+                task_priority=str(e_obj.get("task_priority", "medium")),
+                task_frequency=str(e_obj.get("task_frequency", "daily")),
+                deadline_at=str(e_obj.get("deadline_at", "")),
+                period_key=period_key,
+                points_deducted=int(e_obj.get("points_deducted", 0)),
+                applied_at=str(e_obj.get("applied_at", "")),
+            )
+            if inserted:
+                merged += 1
+
+        existing_focus = {
+            (f.completed_at, f.duration_minutes, f.task_title.strip().lower())
+            for f in db.list_focus_sessions(local_user_id, limit=5000)
+        }
+        for _, f_obj in decrypted_by_type["focus_session"]:
+            completed_at = str(f_obj.get("completed_at", "")).strip()
+            duration = int(f_obj.get("duration_minutes", 25))
+            task_title = str(f_obj.get("task_title", "")).strip()
+            if not completed_at:
+                continue
+            fkey = (completed_at, duration, task_title.lower())
+            if fkey in existing_focus:
+                continue
+            remote_tid = str(f_obj.get("task_id", ""))
+            local_tid = task_id_map.get(remote_tid) if remote_tid else None
+            db.import_sync_focus_session(
+                user_id=local_user_id,
+                task_id=local_tid,
+                task_title=task_title,
+                duration_minutes=duration,
+                points_awarded=int(f_obj.get("points_awarded", 0)),
+                completed_at=completed_at,
+            )
+            existing_focus.add(fkey)
+            merged += 1
+
+        existing_purchases = {
+            (p.purchased_at, p.item_name.strip().lower(), p.cost_points)
+            for p in db.list_purchases(local_user_id, limit=5000)
+        }
+        for _, p_obj in decrypted_by_type["purchase"]:
+            purchased_at = str(p_obj.get("purchased_at", "")).strip()
+            item_name = str(p_obj.get("item_name", "")).strip()
+            cost_points = int(p_obj.get("cost_points", 0))
+            if not purchased_at or not item_name:
+                continue
+            pkey = (purchased_at, item_name.lower(), cost_points)
+            if pkey in existing_purchases:
+                continue
+            remote_iid = str(p_obj.get("item_id", ""))
+            local_iid = item_id_map.get(remote_iid) if remote_iid else None
+            if local_iid is None and item_name.lower() in existing_items:
+                local_iid = existing_items[item_name.lower()].id
+            db.import_sync_purchase(
+                user_id=local_user_id,
+                item_id=local_iid,
+                item_name=item_name,
+                cost_points=cost_points,
+                purchased_at=purchased_at,
+            )
+            existing_purchases.add(pkey)
             merged += 1
 
         return merged

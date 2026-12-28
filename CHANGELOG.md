@@ -5,6 +5,11 @@ All notable changes to **Lionia** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) (`MAJOR.MINOR.PATCH`).
 
+## [1.1.1] - 2026-12-28
+
+### Fixed
+- **Full 8-Entity Cloud Sync:** `SupabaseSyncClient` now pushes and pulls all 8 entity types (`settings`, `task`, `subtask`, `store_item`, `completion`, `expiration`, `focus_session`, `purchase`) with 1:1 JSON schema parity with `lionia-mobile`, preserving completed/expired task states, Pomodoro focus sessions, and store purchases across devices.
+
 ## [1.1.0] - 2026-12-28
 
 ### Changed
