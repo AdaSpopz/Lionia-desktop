@@ -66,3 +66,9 @@ CREATE POLICY "Users can delete own sync records"
     FOR DELETE
     TO authenticated
     USING ((select auth.uid()) = user_id);
+
+-- Explicit Data API table & sequence privileges for authenticated users (RLS still enforces row ownership)
+GRANT USAGE ON SCHEMA public TO authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.lionia_key_meta TO authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.lionia_sync_records TO authenticated;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO authenticated;
