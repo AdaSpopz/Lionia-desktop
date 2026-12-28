@@ -1,5 +1,5 @@
 -- Lionia Online Sync Schema for Supabase (PostgreSQL)
--- Run this in BOTH your `homolog` and `prod` Supabase SQL Editors.
+-- Uses `TO authenticated` and `(select auth.uid())` per Supabase RLS best practices.
 
 -- 1. Per-user E2E key derivation metadata (stores random salt, never the key or password)
 CREATE TABLE IF NOT EXISTS public.lionia_key_meta (
@@ -15,8 +15,9 @@ DROP POLICY IF EXISTS "Users can manage own key meta" ON public.lionia_key_meta;
 CREATE POLICY "Users can manage own key meta"
     ON public.lionia_key_meta
     FOR ALL
-    USING (auth.uid() = user_id)
-    WITH CHECK (auth.uid() = user_id);
+    TO authenticated
+    USING ((select auth.uid()) = user_id)
+    WITH CHECK ((select auth.uid()) = user_id);
 
 -- 2. End-to-End Encrypted Delta Sync Table (compatible with Desktop & Mobile)
 CREATE TABLE IF NOT EXISTS public.lionia_sync_records (
@@ -41,23 +42,27 @@ DROP POLICY IF EXISTS "Users can read own sync records" ON public.lionia_sync_re
 CREATE POLICY "Users can read own sync records"
     ON public.lionia_sync_records
     FOR SELECT
-    USING (auth.uid() = user_id);
+    TO authenticated
+    USING ((select auth.uid()) = user_id);
 
 DROP POLICY IF EXISTS "Users can insert own sync records" ON public.lionia_sync_records;
 CREATE POLICY "Users can insert own sync records"
     ON public.lionia_sync_records
     FOR INSERT
-    WITH CHECK (auth.uid() = user_id);
+    TO authenticated
+    WITH CHECK ((select auth.uid()) = user_id);
 
 DROP POLICY IF EXISTS "Users can update own sync records" ON public.lionia_sync_records;
 CREATE POLICY "Users can update own sync records"
     ON public.lionia_sync_records
     FOR UPDATE
-    USING (auth.uid() = user_id)
-    WITH CHECK (auth.uid() = user_id);
+    TO authenticated
+    USING ((select auth.uid()) = user_id)
+    WITH CHECK ((select auth.uid()) = user_id);
 
 DROP POLICY IF EXISTS "Users can delete own sync records" ON public.lionia_sync_records;
 CREATE POLICY "Users can delete own sync records"
     ON public.lionia_sync_records
     FOR DELETE
-    USING (auth.uid() = user_id);
+    TO authenticated
+    USING ((select auth.uid()) = user_id);

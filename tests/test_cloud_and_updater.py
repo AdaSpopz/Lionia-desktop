@@ -113,3 +113,49 @@ def test_e2e_sync_payload_encryption_and_aad_binding(tmp_path: Path) -> None:
 
     with pytest.raises(InvalidTag):
         cipher.decrypt(task_rec["payload_enc"], context="other-user:task:1")
+
+
+def test_bidirectional_pull_and_idempotency(tmp_path: Path) -> None:
+    salt_b64 = base64.urlsafe_b64encode(os.urandom(16)).decode("ascii")
+    key = derive_e2e_key("SyncPass99!", salt_b64, iterations=100_000)
+    cipher = DataCipher(key)
+
+    db1 = Database(tmp_path / "pc1.db")
+    u1 = db1.register_user("alice", "pass1234")
+    t1 = db1.create_task(u1.id, "Correr 5km", "weekly", 40, weekdays=[1, 3, 5])
+    sub1 = db1.create_subtask(u1.id, t1.id, "Aquecimento", deadline_at="2026-12-29T07:00")
+    db1.set_subtask_completed(u1.id, sub1.id, True)
+    db1.create_store_item(u1.id, "Filme", 30)
+
+    remote_rows: list[dict] = []
+
+    class _MemSyncClient(SupabaseSyncClient):
+        def _request_json(self, method, path, body=None, access_token=None, extra_headers=None):
+            if method == "POST" and isinstance(body, list):
+                remote_rows.clear()
+                remote_rows.extend(body)
+                return {}
+            if method == "GET":
+                return list(remote_rows)
+            return {}
+
+    client = _MemSyncClient("https://prod.supabase.co", "anon-key")
+    session = CloudSession("11111111-2222-3333-4444-555555555555", "a@b.com", "jwt")
+    pushed = client.push_local_data(db1, u1.id, session, cipher)
+    assert pushed == 4  # settings + task + subtask + store_item
+
+    # Pull into fresh DB2
+    db2 = Database(tmp_path / "pc2.db")
+    u2 = db2.register_user("alice", "pass1234")
+    pulled = client.pull_remote_data(db2, u2.id, session, cipher)
+    assert pulled == 4
+    assert len(db2.list_tasks(u2.id)) == 1
+    assert len(db2.list_subtasks(u2.id)) == 1
+    assert db2.list_subtasks(u2.id)[0].completed is True
+    assert len(db2.list_store_items(u2.id)) == 1
+
+    # Second pull is idempotent (only settings re-applies, no duplicate tasks/subtasks/items)
+    client.pull_remote_data(db2, u2.id, session, cipher)
+    assert len(db2.list_tasks(u2.id)) == 1
+    assert len(db2.list_subtasks(u2.id)) == 1
+    assert len(db2.list_store_items(u2.id)) == 1

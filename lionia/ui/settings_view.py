@@ -423,11 +423,15 @@ class SettingsView(QWidget):
         self._sync_worker.failed.connect(self._on_sync_err)
         self._sync_worker.start()
 
-    def _on_sync_ok(self, count: int) -> None:
+    def _on_sync_ok(self, pulled: int, pushed: int) -> None:
         self.cloud_sync_btn.setEnabled(self.config.cloud_configured)
         self.cloud_reg_btn.setEnabled(self.config.cloud_configured)
+        if pulled > 0 and self.on_data_restored is not None:
+            self.on_data_restored()
         QMessageBox.information(
-            self, self.tr.tr("app_name"), self.tr.tr("cloud_sync_ok", count=count)
+            self,
+            self.tr.tr("app_name"),
+            self.tr.tr("cloud_sync_ok", pulled=pulled, pushed=pushed),
         )
 
     def _on_sync_err(self, err: str) -> None:

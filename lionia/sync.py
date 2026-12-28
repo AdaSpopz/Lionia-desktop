@@ -265,11 +265,140 @@ class SupabaseSyncClient:
             )
         return len(records)
 
+    def pull_remote_data(
+        self,
+        db: Database,
+        local_user_id: int,
+        session: CloudSession,
+        cipher: DataCipher,
+    ) -> int:
+        """Fetch encrypted records from Supabase, verify AAD, and merge into local SQLite."""
+        q_uid = urllib.parse.quote(session.user_uuid, safe="")
+        rows = self._request_json(
+            "GET",
+            (
+                f"/rest/v1/lionia_sync_records?user_id=eq.{q_uid}&deleted=eq.false"
+                "&select=entity_type,entity_id,payload_enc,updated_at"
+            ),
+            access_token=session.access_token,
+        )
+        if not isinstance(rows, list) or not rows:
+            return 0
+
+        existing_tasks = {t.title.strip().lower(): t for t in db.list_tasks(local_user_id)}
+        existing_items = {i.name.strip().lower(): i for i in db.list_store_items(local_user_id)}
+        task_id_map: dict[str, int] = {}
+        merged = 0
+
+        decrypted_by_type: dict[str, list[tuple[str, dict]]] = {
+            "settings": [],
+            "task": [],
+            "subtask": [],
+            "store_item": [],
+        }
+        for row in rows:
+            e_type = str(row.get("entity_type", ""))
+            e_id = str(row.get("entity_id", ""))
+            token = str(row.get("payload_enc", ""))
+            if e_type not in decrypted_by_type or not token:
+                continue
+            ctx = f"{session.user_uuid}:{e_type}:{e_id}"
+            obj = json.loads(cipher.decrypt(token, context=ctx))
+            if isinstance(obj, dict):
+                decrypted_by_type[e_type].append((e_id, obj))
+
+        for _, s_obj in decrypted_by_type["settings"]:
+            db.update_settings(
+                local_user_id,
+                language=s_obj.get("language"),
+                theme=s_obj.get("theme"),
+                notify_enabled=s_obj.get("notify_enabled"),
+                notify_interval_minutes=s_obj.get("notify_interval_minutes"),
+                focus_minutes=s_obj.get("focus_minutes"),
+                short_break_minutes=s_obj.get("short_break_minutes"),
+                long_break_minutes=s_obj.get("long_break_minutes"),
+                focus_points=s_obj.get("focus_points"),
+            )
+            merged += 1
+
+        for e_id, t_obj in decrypted_by_type["task"]:
+            title = str(t_obj.get("title", "")).strip()
+            if not title:
+                continue
+            key = title.lower()
+            if key in existing_tasks:
+                task_id_map[e_id] = existing_tasks[key].id
+                continue
+            created = db.create_task(
+                user_id=local_user_id,
+                title=title,
+                frequency=t_obj.get("frequency", "daily"),
+                points=int(t_obj.get("points", 10)),
+                description=t_obj.get("description", ""),
+                scheduled_date=t_obj.get("scheduled_date") or None,
+                scheduled_time=t_obj.get("scheduled_time", ""),
+                priority=t_obj.get("priority", "medium"),
+                icon=t_obj.get("icon", "📝"),
+                late_penalty_enabled=bool(t_obj.get("late_penalty_enabled", False)),
+                late_penalty_points=int(t_obj.get("late_penalty_points", 0)),
+                expire_penalty_enabled=bool(t_obj.get("expire_penalty_enabled", False)),
+                expire_penalty_points=int(t_obj.get("expire_penalty_points", 0)),
+                deadline_at=t_obj.get("deadline_at", ""),
+                is_recurring=bool(t_obj.get("is_recurring", False)),
+                category=t_obj.get("category", ""),
+                weekdays=t_obj.get("weekdays", []),
+            )
+            task_id_map[e_id] = created.id
+            existing_tasks[key] = created
+            merged += 1
+
+        existing_subs = {
+            (s.task_id, s.title.strip().lower())
+            for s in db.list_subtasks(local_user_id)
+        }
+        for _, sub_obj in decrypted_by_type["subtask"]:
+            remote_tid = str(sub_obj.get("task_id", ""))
+            local_tid = task_id_map.get(remote_tid)
+            title = str(sub_obj.get("title", "")).strip()
+            if local_tid is None or not title:
+                continue
+            if (local_tid, title.lower()) in existing_subs:
+                continue
+            created_sub = db.create_subtask(
+                user_id=local_user_id,
+                task_id=local_tid,
+                title=title,
+                deadline_at=str(sub_obj.get("deadline_at", "")),
+            )
+            if sub_obj.get("completed"):
+                db.set_subtask_completed(local_user_id, created_sub.id, True)
+            existing_subs.add((local_tid, title.lower()))
+            merged += 1
+
+        for _, i_obj in decrypted_by_type["store_item"]:
+            name = str(i_obj.get("name", "")).strip()
+            if not name or name.lower() in existing_items:
+                continue
+            created_item = db.create_store_item(
+                user_id=local_user_id,
+                name=name,
+                cost_points=int(i_obj.get("cost_points", 10)),
+                description=i_obj.get("description", ""),
+                icon=i_obj.get("icon", "🎁"),
+                max_quantity=int(i_obj.get("max_quantity", 0)),
+                reset_interval_value=int(i_obj.get("reset_interval_value", 0)),
+                reset_interval_unit=i_obj.get("reset_interval_unit", "days"),
+            )
+            existing_items[name.lower()] = created_item
+            merged += 1
+
+        return merged
+
 
 class SyncWorker(QThread):
-    """Background worker for Supabase E2E sync."""
+    """Background worker for bidirectional Supabase E2E sync."""
 
-    finished_ok = Signal(int)
+    finished_ok = Signal(int, int)
     failed = Signal(str)
 
     def __init__(
@@ -297,9 +426,12 @@ class SyncWorker(QThread):
                 else self.client.sign_in(self.email, self.password)
             )
             cipher = self.client.get_or_create_cipher(session, self.password)
-            count = self.client.push_local_data(
+            pulled = self.client.pull_remote_data(
                 self.db, self.local_user_id, session, cipher
             )
-            self.finished_ok.emit(count)
+            pushed = self.client.push_local_data(
+                self.db, self.local_user_id, session, cipher
+            )
+            self.finished_ok.emit(pulled, pushed)
         except Exception as exc:
             self.failed.emit(str(exc))
