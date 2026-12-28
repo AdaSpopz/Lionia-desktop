@@ -1947,6 +1947,31 @@ class Database:
                 ),
             )
 
+    def update_task_sync_state(
+        self,
+        user_id: int,
+        task_id: int,
+        streak_count: int,
+        last_completed_at: str,
+        deadline_at: Optional[str] = None,
+        late_penalty_pending: Optional[bool] = None,
+    ) -> None:
+        """Update streak, last completion timestamp, and optional rollover fields from cloud sync."""
+        fields = ["streak_count = ?", "last_completed_at = ?"]
+        params: list[object] = [max(0, int(streak_count)), str(last_completed_at or "")]
+        if deadline_at is not None:
+            fields.append("deadline_at = ?")
+            params.append(str(deadline_at))
+        if late_penalty_pending is not None:
+            fields.append("late_penalty_pending = ?")
+            params.append(1 if late_penalty_pending else 0)
+        params.extend([task_id, user_id])
+        with self._connect() as conn:
+            conn.execute(
+                f"UPDATE tasks SET {', '.join(fields)} WHERE id = ? AND user_id = ?",
+                tuple(params),
+            )
+
     # ------------------------------------------------------------------
     # Focus (Pomodoro) & Dashboard Stats
     # ------------------------------------------------------------------

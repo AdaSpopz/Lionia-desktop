@@ -284,10 +284,12 @@ class SupabaseSyncClient:
                     "subtask",
                     str(s.id),
                     {
-                        "task_id": s.task_id,
+                        "task_id": str(s.task_id),
                         "title": s.title,
                         "deadline_at": s.deadline_at,
                         "completed": s.completed,
+                        "completed_at": s.completed_at,
+                        "created_at": s.created_at,
                     },
                 )
             )
@@ -306,6 +308,8 @@ class SupabaseSyncClient:
                         "remaining_quantity": item.remaining_quantity,
                         "reset_interval_value": item.reset_interval_value,
                         "reset_interval_unit": item.reset_interval_unit,
+                        "next_reset_at": item.next_reset_at,
+                        "created_at": item.created_at,
                     },
                 )
             )
@@ -457,7 +461,25 @@ class SupabaseSyncClient:
                 continue
             key = title.lower()
             if key in existing_tasks:
-                task_id_map[e_id] = existing_tasks[key].id
+                local_task = existing_tasks[key]
+                task_id_map[e_id] = local_task.id
+                remote_streak = max(0, int(t_obj.get("streak_count", 0) or 0))
+                remote_last = str(t_obj.get("last_completed_at", "") or "")
+                if (remote_last and remote_last > local_task.last_completed_at) or (
+                    remote_last == local_task.last_completed_at
+                    and remote_streak > local_task.streak_count
+                ):
+                    db.update_task_sync_state(
+                        local_user_id,
+                        local_task.id,
+                        streak_count=remote_streak,
+                        last_completed_at=remote_last,
+                        deadline_at=str(t_obj.get("deadline_at", local_task.deadline_at) or ""),
+                        late_penalty_pending=bool(
+                            t_obj.get("late_penalty_pending", local_task.late_penalty_pending)
+                        ),
+                    )
+                    merged += 1
                 continue
             created = db.create_task(
                 user_id=local_user_id,
@@ -478,6 +500,15 @@ class SupabaseSyncClient:
                 category=t_obj.get("category", ""),
                 weekdays=t_obj.get("weekdays", []),
             )
+            remote_streak = max(0, int(t_obj.get("streak_count", 0) or 0))
+            remote_last = str(t_obj.get("last_completed_at", "") or "")
+            if remote_streak > 0 or remote_last:
+                db.update_task_sync_state(
+                    local_user_id,
+                    created.id,
+                    streak_count=remote_streak,
+                    last_completed_at=remote_last,
+                )
             task_id_map[e_id] = created.id
             existing_tasks[key] = created
             merged += 1

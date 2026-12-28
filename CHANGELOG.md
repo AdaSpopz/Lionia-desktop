@@ -5,6 +5,11 @@ All notable changes to **Lionia** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) (`MAJOR.MINOR.PATCH`).
 
+## [1.1.4] - 2026-12-28
+
+### Fixed
+- **100% Sync Field Parity & Streak Updates:** Added `completed_at`/`created_at` (with string `task_id`) to `subtask` and `next_reset_at`/`created_at` to `store_item` payloads, and updated `pull_remote_data` to sync `streak_count`, `last_completed_at`, `deadline_at`, and `late_penalty_pending` for both new and existing tasks.
+
 ## [1.1.3] - 2026-12-28
 
 ### Fixed

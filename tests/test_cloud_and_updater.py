@@ -321,3 +321,68 @@ def test_points_balance_sync_including_after_deduct(tmp_path: Path) -> None:
 
     client.pull_remote_data(db2, u2.id, session, cipher)
     assert db2.get_user(u2.id).points_balance == 65
+
+
+def test_subtask_store_item_field_parity_and_streak_sync(tmp_path: Path) -> None:
+    salt_b64 = base64.urlsafe_b64encode(os.urandom(16)).decode("ascii")
+    key = derive_e2e_key("ParityPass1!", salt_b64, iterations=100_000)
+    cipher = DataCipher(key)
+
+    db1 = Database(tmp_path / "par1.db")
+    u1 = db1.register_user("eva", "pass1234")
+    t1 = db1.create_task(u1.id, "Treinar", "daily", 20, is_recurring=True)
+    sub1 = db1.create_subtask(u1.id, t1.id, "Aquecer")
+    db1.set_subtask_completed(u1.id, sub1.id, True)
+    db1.update_task_sync_state(
+        u1.id,
+        t1.id,
+        streak_count=5,
+        last_completed_at="2026-12-28T10:00:00",
+        deadline_at="2026-12-29T10:00",
+        late_penalty_pending=True,
+    )
+    db1.create_store_item(u1.id, "Cinema", 50, max_quantity=2, reset_interval_value=7, reset_interval_unit="days")
+
+    remote_rows: list[dict] = []
+
+    class _MemSyncClient(SupabaseSyncClient):
+        def _request_json(self, method, path, body=None, access_token=None, extra_headers=None):
+            if method == "POST" and isinstance(body, list):
+                remote_rows.clear()
+                remote_rows.extend(body)
+                return {}
+            if method == "GET":
+                return list(remote_rows)
+            return {}
+
+    client = _MemSyncClient("https://prod.supabase.co", "anon-key")
+    session = CloudSession("11111111-2222-3333-4444-555555555555", "eva@lionia.app", "jwt")
+    client.push_local_data(db1, u1.id, session, cipher)
+
+    sub_row = next(r for r in remote_rows if r["entity_type"] == "subtask")
+    sub_obj = json.loads(
+        cipher.decrypt(sub_row["payload_enc"], context=f"{session.user_uuid}:subtask:{sub_row['entity_id']}")
+    )
+    assert isinstance(sub_obj["task_id"], str)
+    assert "completed_at" in sub_obj and sub_obj["completed_at"] != ""
+    assert "created_at" in sub_obj and sub_obj["created_at"] != ""
+
+    item_row = next(r for r in remote_rows if r["entity_type"] == "store_item")
+    item_obj = json.loads(
+        cipher.decrypt(item_row["payload_enc"], context=f"{session.user_uuid}:store_item:{item_row['entity_id']}")
+    )
+    assert "next_reset_at" in item_obj
+    assert "created_at" in item_obj and item_obj["created_at"] != ""
+
+    # Pull into DB2 where task already exists with older/lower streak
+    db2 = Database(tmp_path / "par2.db")
+    u2 = db2.register_user("eva", "pass1234")
+    t2 = db2.create_task(u2.id, "Treinar", "daily", 20, is_recurring=True)
+    assert t2.streak_count == 0
+
+    client.pull_remote_data(db2, u2.id, session, cipher)
+    updated_t2 = db2.get_task(u2.id, t2.id)
+    assert updated_t2.streak_count == 5
+    assert updated_t2.last_completed_at == "2026-12-28T10:00:00"
+    assert updated_t2.deadline_at == "2026-12-29T10:00"
+    assert updated_t2.late_penalty_pending is True
