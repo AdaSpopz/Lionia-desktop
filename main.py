@@ -51,7 +51,10 @@ class LioniaController:
     def start(self) -> None:
         remembered = self.db.get_remembered_user()
         if remembered is not None:
-            self._open_main_window(remembered)
+            self._session_password = self.db.get_remembered_sync_password(remembered.id)
+            self._open_main_window(
+                remembered, auto_sync=bool(self._session_password)
+            )
             return
         self._show_auth()
 
@@ -74,6 +77,7 @@ class LioniaController:
             config=self.config,
             get_sync_password=self._get_session_password,
             set_sync_password=self._set_session_password,
+            on_before_close=self._sync_on_minimize,
         )
         self.theme_name = self.main_window.theme_name
         if self._update_pending:
@@ -85,6 +89,8 @@ class LioniaController:
             self._start_auto_sync(user, self._session_password, is_register=is_register)
 
     def _start_auto_sync(self, user, password: str, is_register: bool = False) -> None:
+        if self._sync_worker is not None and self._sync_worker.isRunning():
+            return
         client = SupabaseSyncClient(
             self.config.supabase_url, self.config.supabase_anon_key
         )
@@ -99,6 +105,27 @@ class LioniaController:
         self._sync_worker.finished_ok.connect(self._on_auto_sync_ok)
         self._sync_worker.start()
 
+    def _sync_on_minimize(self) -> None:
+        if self.config.cloud_configured and self._session_password and self.main_window is not None:
+            self._start_auto_sync(self.main_window.user, self._session_password)
+
+    def _sync_on_exit_bounded(self) -> None:
+        if not (self.config.cloud_configured and self._session_password and self.main_window is not None):
+            return
+        try:
+            client = SupabaseSyncClient(
+                self.config.supabase_url,
+                self.config.supabase_anon_key,
+                timeout=4.0,
+            )
+            session = client.authenticate_or_register_username(
+                self.main_window.user.username, self._session_password
+            )
+            cipher = client.get_or_create_cipher(session, self._session_password)
+            client.push_local_data(self.db, self.main_window.user.id, session, cipher)
+        except Exception:
+            pass
+
     def _on_auto_sync_ok(self, pulled: int, _pushed: int) -> None:
         if pulled > 0 and self.main_window is not None:
             self.main_window._on_data_restored()
@@ -109,7 +136,9 @@ class LioniaController:
             self.theme_name = dlg.theme_name
             self._session_password = dlg.session_password
             if dlg.remember_login:
-                self.db.set_remembered_user(dlg.authenticated_user.id)
+                self.db.set_remembered_user(
+                    dlg.authenticated_user.id, sync_password=dlg.session_password
+                )
             else:
                 self.db.set_remembered_user(None)
             self._open_main_window(
@@ -121,6 +150,8 @@ class LioniaController:
             self._quit_app()
 
     def _on_logout(self) -> None:
+        if self.config.cloud_configured and self._session_password and self.main_window is not None:
+            self._start_auto_sync(self.main_window.user, self._session_password)
         self._session_password = None
         self.db.set_remembered_user(None)
         if self.main_window is not None:
@@ -149,6 +180,9 @@ class LioniaController:
         if self._restarting:
             return
         self._restarting = True
+        self._sync_on_exit_bounded()
+        if self._sync_worker is not None and self._sync_worker.isRunning():
+            self._sync_worker.wait(1500)
         if self._server is not None:
             self._server.close()
         QLocalServer.removeServer(self.config.single_instance_name)
@@ -160,6 +194,9 @@ class LioniaController:
         self.app.quit()
 
     def _quit_app(self) -> None:
+        self._sync_on_exit_bounded()
+        if self._sync_worker is not None and self._sync_worker.isRunning():
+            self._sync_worker.wait(1500)
         if self.main_window is not None:
             self.main_window.force_quit()
         self.notifier.tray.hide()

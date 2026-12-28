@@ -48,6 +48,7 @@ class MainWindow(QMainWindow):
         config: Optional[AppConfig] = None,
         get_sync_password: Optional[Callable[[], Optional[str]]] = None,
         set_sync_password: Optional[Callable[[str], None]] = None,
+        on_before_close: Optional[Callable[[], None]] = None,
     ) -> None:
         super().__init__()
         self.db = db
@@ -59,6 +60,7 @@ class MainWindow(QMainWindow):
         self.config = config or load_app_config()
         self.get_sync_password = get_sync_password
         self.set_sync_password = set_sync_password
+        self.on_before_close = on_before_close
         self._online_update_info: Optional[UpdateInfo] = None
         self._force_quit = False
 
@@ -450,6 +452,8 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event: QCloseEvent) -> None:
         if not self._force_quit and self.notifier.tray.isVisible():
+            if self.on_before_close is not None:
+                self.on_before_close()
             # Minimize to tray so Windows notifications keep running
             event.ignore()
             self.hide()

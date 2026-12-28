@@ -557,6 +557,7 @@ class Database:
             self._ensure_column(conn, "store_items", "reset_interval_value", "INTEGER NOT NULL DEFAULT 0")
             self._ensure_column(conn, "store_items", "reset_interval_unit", "TEXT NOT NULL DEFAULT 'days'")
             self._ensure_column(conn, "store_items", "next_reset_at", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(conn, "app_session", "remembered_sync_enc", "TEXT NOT NULL DEFAULT ''")
 
     @staticmethod
     def _ensure_column(
@@ -679,15 +680,25 @@ class Database:
             ).fetchone()
         return self._row_to_user(row) if row else None
 
-    def set_remembered_user(self, user_id: Optional[int]) -> None:
-        """Persist or clear the remembered user ID for automatic login."""
+    def set_remembered_user(
+        self, user_id: Optional[int], sync_password: Optional[str] = None
+    ) -> None:
+        """Persist or clear the remembered user ID and encrypted sync password for automatic login."""
+        sync_enc = (
+            self.cipher.encrypt(sync_password, context=f"app_session:sync:{user_id}")
+            if user_id is not None and sync_password
+            else ""
+        )
         with self._connect() as conn:
             conn.execute(
                 """
-                INSERT INTO app_session (id, remembered_user_id) VALUES (1, ?)
-                ON CONFLICT(id) DO UPDATE SET remembered_user_id = excluded.remembered_user_id
+                INSERT INTO app_session (id, remembered_user_id, remembered_sync_enc)
+                VALUES (1, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    remembered_user_id = excluded.remembered_user_id,
+                    remembered_sync_enc = excluded.remembered_sync_enc
                 """,
-                (user_id,),
+                (user_id, sync_enc),
             )
 
     def get_remembered_user(self) -> Optional[User]:
@@ -699,6 +710,25 @@ class Database:
         if row is None or row["remembered_user_id"] is None:
             return None
         return self.get_user(int(row["remembered_user_id"]))
+
+    def get_remembered_sync_password(self, user_id: int) -> Optional[str]:
+        """Decrypt and return the remembered sync password for user_id, if stored."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT remembered_user_id, remembered_sync_enc FROM app_session WHERE id = 1"
+            ).fetchone()
+        if (
+            row is None
+            or row["remembered_user_id"] != user_id
+            or not row["remembered_sync_enc"]
+        ):
+            return None
+        try:
+            return self.cipher.decrypt(
+                row["remembered_sync_enc"], context=f"app_session:sync:{user_id}"
+            )
+        except Exception:
+            return None
 
     def deduct_points(self, user_id: int, amount: int) -> int:
         """Deduct points from a user's balance (only subtraction, never addition)."""

@@ -258,3 +258,30 @@ def test_full_8_entity_sync_preserves_completed_expired_focus_and_purchases(
     assert len(db2.list_expired_tasks(u2.id)) == 1
     assert len(db2.list_focus_sessions(u2.id)) == 1
     assert len(db2.list_purchases(u2.id)) == 1
+
+
+def test_remembered_sync_password_encrypted_and_cleared(tmp_path: Path) -> None:
+    db = Database(tmp_path / "rem.db", key_path=tmp_path / ".rem.key")
+    u = db.register_user("clara", "MySecretPass99!")
+    db.set_remembered_user(u.id, sync_password="MySecretPass99!")
+
+    with db._connect() as conn:
+        row = conn.execute(
+            "SELECT remembered_user_id, remembered_sync_enc FROM app_session WHERE id = 1"
+        ).fetchone()
+    assert row["remembered_user_id"] == u.id
+    assert row["remembered_sync_enc"].startswith("enc2$")
+    assert "MySecretPass99!" not in row["remembered_sync_enc"]
+
+    assert db.get_remembered_sync_password(u.id) == "MySecretPass99!"
+    assert db.get_remembered_sync_password(u.id + 999) is None
+
+    db.set_remembered_user(None)
+    assert db.get_remembered_user() is None
+    assert db.get_remembered_sync_password(u.id) is None
+    with db._connect() as conn:
+        cleared = conn.execute(
+            "SELECT remembered_user_id, remembered_sync_enc FROM app_session WHERE id = 1"
+        ).fetchone()
+    assert cleared["remembered_user_id"] is None
+    assert cleared["remembered_sync_enc"] == ""

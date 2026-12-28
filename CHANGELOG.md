@@ -5,6 +5,13 @@ All notable changes to **Lionia** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) (`MAJOR.MINOR.PATCH`).
 
+## [1.1.2] - 2026-12-28
+
+### Added
+- **Auto-Sync on Remembered Startup & Close/Minimize/Exit:**
+  - When "Remember my login" is checked, the sync password is stored encrypted with `DataCipher` (DPAPI-protected master key) in `app_session.remembered_sync_enc` and cleared on logout, enabling automatic cloud sync on remembered startup.
+  - Minimizing to tray (window X button) or logging out triggers an asynchronous background `SyncWorker`, and quitting/restarting runs a bounded (`timeout=4.0s`) silent push before exit.
+
 ## [1.1.1] - 2026-12-28
 
 ### Fixed
