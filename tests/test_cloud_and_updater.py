@@ -285,3 +285,39 @@ def test_remembered_sync_password_encrypted_and_cleared(tmp_path: Path) -> None:
         ).fetchone()
     assert cleared["remembered_user_id"] is None
     assert cleared["remembered_sync_enc"] == ""
+
+
+def test_points_balance_sync_including_after_deduct(tmp_path: Path) -> None:
+    salt_b64 = base64.urlsafe_b64encode(os.urandom(16)).decode("ascii")
+    key = derive_e2e_key("PointsSyncPass1!", salt_b64, iterations=100_000)
+    cipher = DataCipher(key)
+
+    db1 = Database(tmp_path / "p1.db")
+    u1 = db1.register_user("diana", "pass1234")
+    t1 = db1.create_task(u1.id, "Estudar", "daily", 100)
+    db1.set_task_completed(u1.id, t1.id, True)
+    new_bal = db1.deduct_points(u1.id, 35)
+    assert new_bal == 65
+
+    remote_rows: list[dict] = []
+
+    class _MemSyncClient(SupabaseSyncClient):
+        def _request_json(self, method, path, body=None, access_token=None, extra_headers=None):
+            if method == "POST" and isinstance(body, list):
+                remote_rows.clear()
+                remote_rows.extend(body)
+                return {}
+            if method == "GET":
+                return list(remote_rows)
+            return {}
+
+    client = _MemSyncClient("https://prod.supabase.co", "anon-key")
+    session = CloudSession("11111111-2222-3333-4444-555555555555", "diana@lionia.app", "jwt")
+    client.push_local_data(db1, u1.id, session, cipher)
+
+    db2 = Database(tmp_path / "p2.db")
+    u2 = db2.register_user("diana", "pass1234")
+    assert db2.get_user(u2.id).points_balance == 0
+
+    client.pull_remote_data(db2, u2.id, session, cipher)
+    assert db2.get_user(u2.id).points_balance == 65

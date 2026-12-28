@@ -233,22 +233,20 @@ class SupabaseSyncClient:
             }
 
         settings = db.get_settings(local_user_id)
-        records.append(
-            _pack(
-                "settings",
-                "main",
-                {
-                    "language": settings.language,
-                    "theme": settings.theme,
-                    "notify_enabled": settings.notify_enabled,
-                    "notify_interval_minutes": settings.notify_interval_minutes,
-                    "focus_minutes": settings.focus_minutes,
-                    "short_break_minutes": settings.short_break_minutes,
-                    "long_break_minutes": settings.long_break_minutes,
-                    "focus_points": settings.focus_points,
-                },
-            )
-        )
+        user = db.get_user(local_user_id)
+        settings_payload = {
+            "language": settings.language,
+            "theme": settings.theme,
+            "notify_enabled": settings.notify_enabled,
+            "notify_interval_minutes": settings.notify_interval_minutes,
+            "focus_minutes": settings.focus_minutes,
+            "short_break_minutes": settings.short_break_minutes,
+            "long_break_minutes": settings.long_break_minutes,
+            "focus_points": settings.focus_points,
+        }
+        if user is not None:
+            settings_payload["points_balance"] = user.points_balance
+        records.append(_pack("settings", "main", settings_payload))
 
         for t in db.list_tasks(local_user_id):
             records.append(
@@ -449,6 +447,8 @@ class SupabaseSyncClient:
                 long_break_minutes=s_obj.get("long_break_minutes"),
                 focus_points=s_obj.get("focus_points"),
             )
+            if "points_balance" in s_obj and isinstance(s_obj["points_balance"], int) and not isinstance(s_obj["points_balance"], bool) and s_obj["points_balance"] >= 0:
+                db.set_points_balance(local_user_id, int(s_obj["points_balance"]))
             merged += 1
 
         for e_id, t_obj in decrypted_by_type["task"]:

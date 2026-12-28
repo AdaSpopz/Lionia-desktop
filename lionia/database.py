@@ -747,6 +747,21 @@ class Database:
                 raise ValueError("User not found.")
             return int(row["points_balance"])
 
+    def set_points_balance(self, user_id: int, balance: int) -> int:
+        """Set a user's points balance directly (clamped to >= 0) for cloud sync."""
+        bal = max(0, int(balance))
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE users SET points_balance = MAX(0, ?) WHERE id = ?",
+                (bal, user_id),
+            )
+            row = conn.execute(
+                "SELECT points_balance FROM users WHERE id = ?", (user_id,)
+            ).fetchone()
+            if row is None:
+                raise ValueError("User not found.")
+            return int(row["points_balance"])
+
     def _row_to_user(self, row: sqlite3.Row) -> User:
         return User(
             id=row["id"],

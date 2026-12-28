@@ -5,6 +5,11 @@ All notable changes to **Lionia** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) (`MAJOR.MINOR.PATCH`).
 
+## [1.1.3] - 2026-12-28
+
+### Fixed
+- **Points Balance Sync:** `SupabaseSyncClient` now includes `points_balance` inside the encrypted `settings` (`main`) payload and restores it via `Database.set_points_balance()` on pull, keeping points synchronized across Desktop and Mobile (including after point deductions).
+
 ## [1.1.2] - 2026-12-28
 
 ### Added
