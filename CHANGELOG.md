@@ -5,6 +5,13 @@ All notable changes to **Lionia** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) (`MAJOR.MINOR.PATCH`).
 
+## [1.1.0] - 2026-12-28
+
+### Changed
+- **Unified Cloud Sync Auth:** Cloud sync now uses the exact same **username + password** from `AuthDialog` via deterministic `username_to_cloud_email()` mapping instead of requiring a separate email and E2E password in Settings.
+- **Automatic Login Sync:** Logging in or registering when Supabase is configured now triggers an automatic background bidirectional sync (`SyncWorker` pull + push) using the in-memory session password (never persisted to disk).
+- **Simplified Settings UI:** Replaced separate cloud email/password fields in `SettingsView` with the connected `@username` label and a single **Sync Now** button (prompting once via masked `QInputDialog` when logged in via "Remember me").
+
 ## [1.0.0] - 2026-12-28
 
 ### Added

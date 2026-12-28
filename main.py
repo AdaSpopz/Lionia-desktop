@@ -15,6 +15,7 @@ from lionia.config import AppConfig, load_app_config
 from lionia.database import Database
 from lionia.i18n import Translator
 from lionia.notifications import NotificationManager, create_lionia_icon
+from lionia.sync import SupabaseSyncClient, SyncWorker
 from lionia.ui.auth_dialog import AuthDialog
 from lionia.ui.cursor_helper import install_disabled_cursor_filter
 from lionia.ui.main_window import MainWindow
@@ -37,6 +38,8 @@ class LioniaController:
         self._update_pending = False
         self._online_update: Optional[UpdateInfo] = None
         self._restarting = False
+        self._session_password: Optional[str] = None
+        self._sync_worker: Optional[SyncWorker] = None
 
         self.notifier = NotificationManager(
             db=self.db,
@@ -52,7 +55,15 @@ class LioniaController:
             return
         self._show_auth()
 
-    def _open_main_window(self, user) -> None:
+    def _get_session_password(self) -> Optional[str]:
+        return self._session_password
+
+    def _set_session_password(self, password: str) -> None:
+        self._session_password = password
+
+    def _open_main_window(
+        self, user, auto_sync: bool = False, is_register: bool = False
+    ) -> None:
         self.main_window = MainWindow(
             db=self.db,
             user=user,
@@ -61,6 +72,8 @@ class LioniaController:
             on_logout=self._on_logout,
             on_restart=self.restart_app,
             config=self.config,
+            get_sync_password=self._get_session_password,
+            set_sync_password=self._set_session_password,
         )
         self.theme_name = self.main_window.theme_name
         if self._update_pending:
@@ -68,20 +81,47 @@ class LioniaController:
         if self._online_update is not None:
             self.main_window.show_online_update(self._online_update)
         self.main_window.show()
+        if auto_sync and self.config.cloud_configured and self._session_password:
+            self._start_auto_sync(user, self._session_password, is_register=is_register)
+
+    def _start_auto_sync(self, user, password: str, is_register: bool = False) -> None:
+        client = SupabaseSyncClient(
+            self.config.supabase_url, self.config.supabase_anon_key
+        )
+        self._sync_worker = SyncWorker(
+            client,
+            self.db,
+            user.id,
+            user.username,
+            password,
+            register=is_register,
+        )
+        self._sync_worker.finished_ok.connect(self._on_auto_sync_ok)
+        self._sync_worker.start()
+
+    def _on_auto_sync_ok(self, pulled: int, _pushed: int) -> None:
+        if pulled > 0 and self.main_window is not None:
+            self.main_window._on_data_restored()
 
     def _show_auth(self) -> None:
         dlg = AuthDialog(self.db, self.translator, theme_name=self.theme_name)
         if dlg.exec() == QDialog.DialogCode.Accepted and dlg.authenticated_user is not None:
             self.theme_name = dlg.theme_name
+            self._session_password = dlg.session_password
             if dlg.remember_login:
                 self.db.set_remembered_user(dlg.authenticated_user.id)
             else:
                 self.db.set_remembered_user(None)
-            self._open_main_window(dlg.authenticated_user)
+            self._open_main_window(
+                dlg.authenticated_user,
+                auto_sync=True,
+                is_register=dlg.is_registration,
+            )
         else:
             self._quit_app()
 
     def _on_logout(self) -> None:
+        self._session_password = None
         self.db.set_remembered_user(None)
         if self.main_window is not None:
             self.theme_name = self.main_window.theme_name

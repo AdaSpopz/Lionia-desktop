@@ -12,7 +12,12 @@ from cryptography.exceptions import InvalidTag
 from lionia.config import load_app_config
 from lionia.database import Database
 from lionia.security import DataCipher
-from lionia.sync import CloudSession, SupabaseSyncClient, derive_e2e_key
+from lionia.sync import (
+    CloudSession,
+    SupabaseSyncClient,
+    derive_e2e_key,
+    username_to_cloud_email,
+)
 from lionia.updater import (
     UpdateInfo,
     download_and_verify_update,
@@ -159,3 +164,16 @@ def test_bidirectional_pull_and_idempotency(tmp_path: Path) -> None:
     assert len(db2.list_tasks(u2.id)) == 1
     assert len(db2.list_subtasks(u2.id)) == 1
     assert len(db2.list_store_items(u2.id)) == 1
+
+
+def test_username_to_cloud_email_determinism_and_normalization() -> None:
+    expected_digest = hashlib.sha256(b"gustavo").hexdigest()[:24]
+    expected = f"lionia.{expected_digest}@lionia.app"
+
+    assert username_to_cloud_email("gustavo") == expected
+    assert username_to_cloud_email("  Gustavo  ") == expected
+    assert username_to_cloud_email("GUSTAVO") == expected
+    assert username_to_cloud_email("alice") != expected
+
+    with pytest.raises(ValueError):
+        username_to_cloud_email("   ")

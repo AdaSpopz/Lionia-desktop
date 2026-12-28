@@ -50,6 +50,9 @@ class SettingsView(QWidget):
         on_data_restored: Optional[Callable[[], None]] = None,
         config: Optional[AppConfig] = None,
         on_update_found: Optional[Callable[[UpdateInfo], None]] = None,
+        username: str = "",
+        get_sync_password: Optional[Callable[[], Optional[str]]] = None,
+        set_sync_password: Optional[Callable[[str], None]] = None,
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
@@ -62,6 +65,9 @@ class SettingsView(QWidget):
         self.on_data_restored = on_data_restored
         self.config = config or load_app_config()
         self.on_update_found = on_update_found
+        self._username = username
+        self.get_sync_password = get_sync_password
+        self.set_sync_password = set_sync_password
         self._sync_worker: Optional[SyncWorker] = None
         self._update_worker: Optional[UpdateCheckWorker] = None
 
@@ -256,28 +262,20 @@ class SettingsView(QWidget):
         self.cloud_unconf_lbl.setVisible(not self.config.cloud_configured)
         cl.addWidget(self.cloud_unconf_lbl)
 
-        cloud_creds_row = QHBoxLayout()
-        self.cloud_email_input = QLineEdit()
-        self.cloud_pass_input = QLineEdit()
-        self.cloud_pass_input.setEchoMode(QLineEdit.EchoMode.Password)
-        cloud_creds_row.addWidget(self.cloud_email_input, 1)
-        cloud_creds_row.addWidget(self.cloud_pass_input, 1)
-        cl.addLayout(cloud_creds_row)
+        self.cloud_account_lbl = QLabel()
+        self.cloud_account_lbl.setObjectName("Muted")
+        cl.addWidget(self.cloud_account_lbl)
 
         cloud_btns = QHBoxLayout()
         self.cloud_sync_btn = QPushButton()
         self.cloud_sync_btn.setObjectName("GoldButton")
         self.cloud_sync_btn.setEnabled(self.config.cloud_configured)
-        self.cloud_sync_btn.clicked.connect(lambda: self._start_cloud_sync(register=False))
-        self.cloud_reg_btn = QPushButton()
-        self.cloud_reg_btn.setEnabled(self.config.cloud_configured)
-        self.cloud_reg_btn.clicked.connect(lambda: self._start_cloud_sync(register=True))
+        self.cloud_sync_btn.clicked.connect(self._start_cloud_sync)
         self.update_check_btn = QPushButton()
         self.update_check_btn.setObjectName("BlueButton")
         self.update_check_btn.setEnabled(bool(self.config.update_manifest_url))
         self.update_check_btn.clicked.connect(self._check_updates_now)
         cloud_btns.addWidget(self.cloud_sync_btn)
-        cloud_btns.addWidget(self.cloud_reg_btn)
         cloud_btns.addStretch()
         cloud_btns.addWidget(self.update_check_btn)
         cl.addLayout(cloud_btns)
@@ -367,10 +365,10 @@ class SettingsView(QWidget):
             )
         )
         self.cloud_unconf_lbl.setText(self.tr.tr("cloud_unconfigured"))
-        self.cloud_email_input.setPlaceholderText(self.tr.tr("cloud_email_placeholder"))
-        self.cloud_pass_input.setPlaceholderText(self.tr.tr("cloud_pass_placeholder"))
+        self.cloud_account_lbl.setText(
+            self.tr.tr("cloud_account_label", username=self._resolved_username())
+        )
         self.cloud_sync_btn.setText(self.tr.tr("cloud_sync_btn"))
-        self.cloud_reg_btn.setText(self.tr.tr("cloud_register_btn"))
         self.update_check_btn.setText(self.tr.tr("update_check_btn"))
         self.save_btn.setText(self.tr.tr("save_settings_btn"))
 
@@ -403,21 +401,40 @@ class SettingsView(QWidget):
             self.shortcuts_table.setItem(row_idx, 0, key_item)
             self.shortcuts_table.setItem(row_idx, 1, act_item)
 
-    def _start_cloud_sync(self, register: bool = False) -> None:
-        email = self.cloud_email_input.text().strip()
-        password = self.cloud_pass_input.text()
-        if not email or not password:
+    def _resolved_username(self) -> str:
+        if self._username:
+            return self._username
+        user = self.db.get_user(self.user_id)
+        if user is not None:
+            self._username = user.username
+        return self._username
+
+    def _start_cloud_sync(self) -> None:
+        username = self._resolved_username()
+        if not username:
             QMessageBox.warning(
                 self, self.tr.tr("app_name"), self.tr.tr("auth_missing_fields")
             )
             return
+        password = self.get_sync_password() if self.get_sync_password is not None else None
+        if not password:
+            pwd, ok = QInputDialog.getText(
+                self,
+                self.tr.tr("app_name"),
+                self.tr.tr("cloud_password_prompt", username=username),
+                QLineEdit.EchoMode.Password,
+            )
+            if not ok or not pwd:
+                return
+            password = pwd
+            if self.set_sync_password is not None:
+                self.set_sync_password(password)
         client = SupabaseSyncClient(
             self.config.supabase_url, self.config.supabase_anon_key
         )
         self.cloud_sync_btn.setEnabled(False)
-        self.cloud_reg_btn.setEnabled(False)
         self._sync_worker = SyncWorker(
-            client, self.db, self.user_id, email, password, register=register
+            client, self.db, self.user_id, username, password
         )
         self._sync_worker.finished_ok.connect(self._on_sync_ok)
         self._sync_worker.failed.connect(self._on_sync_err)
@@ -425,7 +442,6 @@ class SettingsView(QWidget):
 
     def _on_sync_ok(self, pulled: int, pushed: int) -> None:
         self.cloud_sync_btn.setEnabled(self.config.cloud_configured)
-        self.cloud_reg_btn.setEnabled(self.config.cloud_configured)
         if pulled > 0 and self.on_data_restored is not None:
             self.on_data_restored()
         QMessageBox.information(
@@ -436,7 +452,6 @@ class SettingsView(QWidget):
 
     def _on_sync_err(self, err: str) -> None:
         self.cloud_sync_btn.setEnabled(self.config.cloud_configured)
-        self.cloud_reg_btn.setEnabled(self.config.cloud_configured)
         QMessageBox.warning(
             self, self.tr.tr("app_name"), self.tr.tr("cloud_sync_err", err=err)
         )

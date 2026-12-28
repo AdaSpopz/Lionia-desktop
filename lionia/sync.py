@@ -33,6 +33,15 @@ def _require_https(url: str) -> None:
         raise ValueError("Supabase URL must use HTTPS.")
 
 
+def username_to_cloud_email(username: str) -> str:
+    """Deterministically map a normalized Lionia username to a synthetic Supabase email."""
+    normalized = username.strip().lower()
+    if not normalized:
+        raise ValueError("Username cannot be empty.")
+    digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:24]
+    return f"lionia.{digest}@lionia.app"
+
+
 def derive_e2e_key(sync_password: str, salt_b64: str, iterations: int = PBKDF2_ITERATIONS) -> bytes:
     """Derive a 256-bit E2E encryption key from the user's sync password and salt."""
     if not sync_password or len(sync_password) < 4:
@@ -109,6 +118,29 @@ class SupabaseSyncClient:
             access_token=str(res["access_token"]),
         )
 
+    def sign_in_username(self, username: str, password: str) -> CloudSession:
+        return self.sign_in(username_to_cloud_email(username), password)
+
+    def sign_up_username(self, username: str, password: str) -> CloudSession:
+        return self.sign_up(username_to_cloud_email(username), password)
+
+    def authenticate_or_register_username(
+        self, username: str, password: str, register: bool = False
+    ) -> CloudSession:
+        """Sign in with username+password, auto-registering on first cloud sync if needed."""
+        if register:
+            try:
+                return self.sign_up_username(username, password)
+            except RuntimeError:
+                return self.sign_in_username(username, password)
+        try:
+            return self.sign_in_username(username, password)
+        except RuntimeError as sign_in_err:
+            try:
+                return self.sign_up_username(username, password)
+            except RuntimeError:
+                raise sign_in_err
+
     def sign_up(self, email: str, password: str) -> CloudSession:
         res = self._request_json(
             "POST",
@@ -125,6 +157,29 @@ class SupabaseSyncClient:
             email=str(user_obj.get("email", email.strip())),
             access_token=str(res["access_token"]),
         )
+
+    def sign_in_username(self, username: str, password: str) -> CloudSession:
+        return self.sign_in(username_to_cloud_email(username), password)
+
+    def sign_up_username(self, username: str, password: str) -> CloudSession:
+        return self.sign_up(username_to_cloud_email(username), password)
+
+    def authenticate_or_register_username(
+        self, username: str, password: str, register: bool = False
+    ) -> CloudSession:
+        """Sign in with username+password, auto-registering on first cloud sync if needed."""
+        if register:
+            try:
+                return self.sign_up_username(username, password)
+            except RuntimeError:
+                return self.sign_in_username(username, password)
+        try:
+            return self.sign_in_username(username, password)
+        except RuntimeError as sign_in_err:
+            try:
+                return self.sign_up_username(username, password)
+            except RuntimeError:
+                raise sign_in_err
 
     def get_or_create_cipher(self, session: CloudSession, sync_password: str) -> DataCipher:
         """Fetch user's KDF salt from Supabase or create one, and return an E2E DataCipher."""
@@ -406,7 +461,7 @@ class SyncWorker(QThread):
         client: SupabaseSyncClient,
         db: Database,
         local_user_id: int,
-        email: str,
+        username: str,
         password: str,
         register: bool = False,
     ) -> None:
@@ -414,16 +469,14 @@ class SyncWorker(QThread):
         self.client = client
         self.db = db
         self.local_user_id = local_user_id
-        self.email = email
+        self.username = username
         self.password = password
         self.register = register
 
     def run(self) -> None:
         try:
-            session = (
-                self.client.sign_up(self.email, self.password)
-                if self.register
-                else self.client.sign_in(self.email, self.password)
+            session = self.client.authenticate_or_register_username(
+                self.username, self.password, register=self.register
             )
             cipher = self.client.get_or_create_cipher(session, self.password)
             pulled = self.client.pull_remote_data(

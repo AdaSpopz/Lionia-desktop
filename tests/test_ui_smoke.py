@@ -49,6 +49,9 @@ def test_ui_smoke(tmp_path: Path) -> None:
         on_logout=lambda: None,
     )
     assert "Tema escuro" in win.quick_theme_btn.text()
+    assert not hasattr(win.settings_view, "cloud_email_input")
+    assert not hasattr(win.settings_view, "cloud_pass_input")
+    assert "@tester" in win.settings_view.cloud_account_lbl.text()
     assert not win.store_view.hist_card.isVisibleTo(win.store_view)
     win.store_view.history_btn.click()
     assert win.store_view.hist_card.isVisibleTo(win.store_view)

@@ -46,6 +46,8 @@ class MainWindow(QMainWindow):
         on_logout: Callable[[], None],
         on_restart: Optional[Callable[[], None]] = None,
         config: Optional[AppConfig] = None,
+        get_sync_password: Optional[Callable[[], Optional[str]]] = None,
+        set_sync_password: Optional[Callable[[str], None]] = None,
     ) -> None:
         super().__init__()
         self.db = db
@@ -55,6 +57,8 @@ class MainWindow(QMainWindow):
         self.on_logout = on_logout
         self.on_restart = on_restart
         self.config = config or load_app_config()
+        self.get_sync_password = get_sync_password
+        self.set_sync_password = set_sync_password
         self._online_update_info: Optional[UpdateInfo] = None
         self._force_quit = False
 
@@ -220,6 +224,9 @@ class MainWindow(QMainWindow):
             on_data_restored=self._on_data_restored,
             config=self.config,
             on_update_found=self.show_online_update,
+            username=self.user.username,
+            get_sync_password=self.get_sync_password,
+            set_sync_password=self.set_sync_password,
         )
 
         self.stack.addWidget(self.tasks_view)

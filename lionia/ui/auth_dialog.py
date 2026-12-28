@@ -43,6 +43,8 @@ class AuthDialog(QDialog):
         self.theme_name = theme_name
         self.authenticated_user: Optional[User] = None
         self.remember_login: bool = False
+        self.session_password: Optional[str] = None
+        self.is_registration: bool = False
 
         self.setWindowIcon(create_lionia_icon())
         self.setMinimumWidth(440)
@@ -214,6 +216,8 @@ class AuthDialog(QDialog):
 
         self.authenticated_user = user
         self.remember_login = self.remember_chk.isChecked()
+        self.session_password = password
+        self.is_registration = False
         self.accept()
 
     def _handle_register(self) -> None:
@@ -247,4 +251,6 @@ class AuthDialog(QDialog):
 
         self.authenticated_user = user
         self.remember_login = self.remember_chk.isChecked()
+        self.session_password = password
+        self.is_registration = True
         self.accept()
